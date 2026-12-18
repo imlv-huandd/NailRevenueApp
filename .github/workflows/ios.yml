@@ -1,0 +1,81 @@
+name: iOS starter workflow
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  PROJECT_PATH: ios/NailRevenueApp/NailRevenueApp.xcodeproj
+  SCHEME: NailRevenueApp
+  PLATFORM: iOS Simulator
+
+jobs:
+  build:
+    name: Build and test iOS app using an available iPhone simulator
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Select available iPhone simulator
+        id: simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          device=$(xcrun xctrace list devices 2>&1 \
+            | grep -oE 'iPhone[^()]+' \
+            | head -1 \
+            | sed -e 's/[[:space:]]*$//' -e 's/ Simulator$//')
+          if [ -z "$device" ]; then
+            echo "No iPhone Simulator is available on this runner." >&2
+            exit 1
+          fi
+          echo "name=$device" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $device"
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project "$PROJECT_PATH" \
+            -scheme "$SCHEME" \
+            -destination "platform=$PLATFORM,name=${{ steps.simulator.outputs.name }}" \
+            -configuration Debug \
+            -derivedDataPath ios/NailRevenueApp/.build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          test_target_count=$(xcodebuild -list -json -project "$PROJECT_PATH" \
+            | ruby -rjson -e '
+                project = JSON.parse(STDIN.read).fetch("project")
+                targets = project.fetch("targets", [])
+                puts targets.count { |target| target.end_with?("Tests") }
+              ')
+          if [ "$test_target_count" -eq 0 ]; then
+            echo "No XCTest target is configured in $SCHEME; skipping test execution."
+            exit 0
+          fi
+          xcodebuild test \
+            -project "$PROJECT_PATH" \
+            -scheme "$SCHEME" \
+            -destination "platform=$PLATFORM,name=${{ steps.simulator.outputs.name }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Upload build products
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NailRevenueApp-derived-data
+          path: ios/NailRevenueApp/.build/DerivedData/Build/Products/
+          if-no-files-found: error
